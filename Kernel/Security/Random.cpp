@@ -8,8 +8,8 @@
 #include <AK/Singleton.h>
 #include <Kernel/Arch/Processor.h>
 #if ARCH(X86_64)
+#    include <Kernel/Arch/x86_64/RTC.h>
 #    include <Kernel/Arch/x86_64/Time/HPET.h>
-#    include <Kernel/Arch/x86_64/Time/RTC.h>
 #elif ARCH(AARCH64)
 #    include <Kernel/Arch/aarch64/ASM_wrapper.h>
 #elif ARCH(RISCV64)
@@ -50,7 +50,7 @@ UNMAP_AFTER_INIT KernelRng::KernelRng()
         dmesgln("KernelRng: Using HPET as entropy source");
 
         for (size_t i = 0; i < pool_count * reseed_threshold; ++i) {
-            u64 hpet_time = HPET::the().read_main_counter_unsafe();
+            u64 hpet_time = HPET::the().read_counter_raw();
             add_random_event(hpet_time, i % 32);
         }
     } else {

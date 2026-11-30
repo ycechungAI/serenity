@@ -64,7 +64,12 @@ private:
     ErrorOr<void> send_key_protocol_message();
 
     ErrorOr<void> handle_key_exchange(ByteBuffer& data);
+    ErrorOr<void> handle_ecdh_key_exchange(FixedMemoryStream&);
     ErrorOr<void> send_ecdh_reply(ByteBuffer&& client_public_key);
+    ErrorOr<void> handle_pqt_key_exchange(FixedMemoryStream&);
+    ErrorOr<void> send_pqt_reply(ByteBuffer&& client_public_key);
+    ErrorOr<void> write_keylog_file(ReadonlyBytes shared_secret) const;
+    static ErrorOr<void> add_ed25519_hash_signature(AllocatingMemoryStream&, ReadonlyBytes hash);
 
     ErrorOr<GenericMessage> unpack_generic_message(ByteBuffer& data);
 
@@ -103,6 +108,10 @@ private:
     template<typename F>
     Coroutine<void> async_stream_std_data(NonnullRefPtr<Session>, Core::File&, F sender);
     Coroutine<void> async_stream_data_to_subsystem(NonnullRefPtr<Session>);
+
+    ErrorOr<void> spawn_child_for_session(NonnullRefPtr<Session> const&, Span<StringView> arguments);
+    ErrorOr<void> spawn_child_with_pipes(NonnullRefPtr<Session> const&, Span<StringView> arguments);
+    ErrorOr<void> spawn_child_with_pty(NonnullRefPtr<Session> const&, Span<StringView> arguments);
 
     ErrorOr<void> manage_child_death();
     ErrorOr<void> close_session_if_needed(Session&);

@@ -288,7 +288,9 @@ set(KERNEL_SOURCES
     Library/UserOrKernelBuffer.cpp
     Net/Cadence/GEM.cpp
     Net/Intel/E1000NetworkAdapter.cpp
+    Net/Realtek/RTL8168HardwareQuirks.cpp
     Net/Realtek/RTL8168NetworkAdapter.cpp
+    Net/Realtek/RTL8168PHYConfiguration.cpp
     Net/VirtIO/VirtIONetworkAdapter.cpp
     Net/IP/Socket.cpp
     Net/LocalSocket.cpp
@@ -402,8 +404,10 @@ set(KERNEL_SOURCES
     Tasks/ThreadTracer.cpp
     Tasks/WaitQueue.cpp
     Tasks/WorkQueue.cpp
+    Time/TimeDeviceBase.cpp
     Time/TimeManagement.cpp
     Time/TimerQueue.cpp
+    Time/TimeSource.cpp
     kprintf.cpp
 )
 
@@ -433,8 +437,6 @@ if ("${SERENITY_ARCH}" STREQUAL "x86_64")
         Arch/x86_64/Time/APICTimer.cpp
         Arch/x86_64/Time/HPET.cpp
         Arch/x86_64/Time/HPETComparator.cpp
-        Arch/x86_64/Time/PIT.cpp
-        Arch/x86_64/Time/RTC.cpp
         Arch/x86_64/PCSpeaker.cpp
 
         Arch/x86_64/ISABus/I8042Controller.cpp
@@ -542,7 +544,7 @@ elseif("${SERENITY_ARCH}" STREQUAL "aarch64")
 
         Bus/PCI/Controller/GenericECAMHostController.cpp
         Bus/PCI/DeviceTreeHelpers.cpp
-        Bus/PCI/DeviceTreeInitializer.cpp
+        Bus/PCI/GenericInitializer.cpp
     )
 
     # Otherwise linker errors e.g undefined reference to `__aarch64_cas8_acq_rel'
@@ -604,7 +606,7 @@ elseif("${SERENITY_ARCH}" STREQUAL "riscv64")
 
         Bus/PCI/Controller/GenericECAMHostController.cpp
         Bus/PCI/DeviceTreeHelpers.cpp
-        Bus/PCI/DeviceTreeInitializer.cpp
+        Bus/PCI/GenericInitializer.cpp
 
         Devices/Time/GoldfishRTC.cpp
     )

@@ -20,6 +20,8 @@
 #include <LibCore/System.h>
 #include <LibCrypto/Curves/Ed25519.h>
 #include <LibCrypto/Curves/X25519.h>
+#include <LibCrypto/Hash/SHA2.h>
+#include <LibCrypto/KEM/MLKEM.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibSSH/DataTypes.h>
 #include <LibSSH/IdentificationString.h>
@@ -138,7 +140,7 @@ ErrorOr<void> SSHClient::handle_key_protocol_exchange(ByteBuffer& data)
 // 7.1.  Algorithm Negotiation
 // https://datatracker.ietf.org/doc/html/rfc4253#section-7.1
 
-static constexpr auto KEX_ALGORITHMS = to_array({ "curve25519-sha256"sv });
+static constexpr auto KEX_ALGORITHMS = to_array({ "mlkem768x25519-sha256"sv, "curve25519-sha256"sv });
 static constexpr auto SERVER_HOST_KEY_ALGORITHMS = to_array({ "ssh-ed25519"sv });
 static constexpr auto ENCRYPTION_ALGORITHMS_CLIENT_TO_SERVER = to_array({ "chacha20-poly1305@openssh.com"sv });
 static constexpr auto ENCRYPTION_ALGORITHMS_SERVER_TO_CLIENT = to_array({ "chacha20-poly1305@openssh.com"sv });
@@ -199,19 +201,58 @@ ErrorOr<void> SSHClient::handle_key_exchange(ByteBuffer& data)
     auto stream = FixedMemoryStream { packet.bytes() };
 
     auto message_id = TRY(stream.read_value<u8>());
-    if (message_id != to_underlying(MessageID::KEX_ECDH_INIT))
-        return Error::from_string_literal("Expected Key ECDH exchange message");
-
-    auto Q_C = TRY(decode_string(stream));
+    if (message_id != to_underlying(MessageID::KEX_GENERIC_INIT))
+        return Error::from_string_literal("Expected Key exchange init message");
 
     // The host key type is determined, we can put it in the cryptographic data.
     m_key_exchange_data.server_public_host_key = ServerConfiguration::the().ssh_ed25519_server_public_key();
 
-    TRY(send_ecdh_reply(move(Q_C)));
+    // FIXME: This is extremely fragile. We should make a real guess when decoding the KEXINIT message.
+    if (StringView { m_key_exchange_data.client_key_init_payload.bytes() }.contains(KEX_ALGORITHMS[0]))
+        TRY(handle_pqt_key_exchange(stream));
+    else
+        TRY(handle_ecdh_key_exchange(stream));
+    m_cookie = {};
 
     TRY(send_new_keys_message());
 
     m_state = State::WaitingForNewKeysMessage;
+    return {};
+}
+
+// 4.  ECDH Key Exchange
+// https://datatracker.ietf.org/doc/html/rfc5656#section-4
+ErrorOr<void> SSHClient::handle_ecdh_key_exchange(FixedMemoryStream& stream)
+{
+    auto Q_C = TRY(decode_string(stream));
+    TRY(send_ecdh_reply(move(Q_C)));
+    return {};
+}
+
+ErrorOr<void> SSHClient::write_keylog_file(ReadonlyBytes shared_secret) const
+{
+    if (auto keylog_file = ServerConfiguration::the().keylog_file(); keylog_file.has_value()) {
+        auto file = TRY(Core::File::open(*keylog_file, Core::File::OpenMode::Write | Core::File::OpenMode::Append));
+        TRY(file->write_until_depleted(ByteString::formatted("{:hex-dump}"sv, m_cookie.bytes())));
+        TRY(file->write_until_depleted(" SHARED_SECRET "sv));
+        TRY(file->write_until_depleted(ByteString::formatted("{:hex-dump}\n"sv, shared_secret)));
+    }
+    return {};
+}
+
+ErrorOr<void> SSHClient::add_ed25519_hash_signature(AllocatingMemoryStream& stream, ReadonlyBytes hash)
+{
+    auto signature = TRY(Crypto::Curves::Ed25519::sign(
+        ServerConfiguration::the().ssh_ed25519_server_public_key().key,
+        ServerConfiguration::the().ssh_ed25519_server_private_key().key,
+        hash));
+
+    TypedBlob signature_and_type {
+        .type = TypedBlob::Type::SSH_ED25519,
+        .key = move(signature),
+    };
+
+    TRY(signature_and_type.encode(stream));
     return {};
 }
 
@@ -222,27 +263,22 @@ ErrorOr<void> SSHClient::send_ecdh_reply(ByteBuffer&& client_public_key)
     if (client_public_key.size() != 32)
         return Error::from_string_literal("Expected 32 byte ECDH public key");
 
-    m_key_exchange_data.client_ephemeral_publickey = client_public_key;
+    m_key_exchange_data.client_exchange_blob = client_public_key;
 
     // "Generate ephemeral key pair."
     Crypto::Curves::X25519 curve;
     auto private_key = TRY(curve.generate_private_key());
     auto public_key = TRY(curve.generate_public_key(private_key));
-    m_key_exchange_data.server_ephemeral_publickey = public_key;
+    m_key_exchange_data.server_exchange_blob = public_key;
 
     // "Compute shared secret."
     auto shared_secret = TRY(curve.compute_coordinate(private_key, client_public_key));
-    m_key_exchange_data.shared_secret = shared_secret;
 
-    if (auto keylog_file = ServerConfiguration::the().keylog_file(); keylog_file.has_value()) {
-        auto file = TRY(Core::File::open(*keylog_file, Core::File::OpenMode::Write | Core::File::OpenMode::Append));
-        TRY(file->write_until_depleted(ByteString::formatted("{:hex-dump}"sv, m_cookie.bytes())));
-        TRY(file->write_until_depleted(" SHARED_SECRET "sv));
-        TRY(file->write_until_depleted(ByteString::formatted("{:hex-dump}\n"sv, shared_secret.bytes())));
-    }
-    m_cookie = {};
+    TRY(write_keylog_file(shared_secret));
 
-    set_shared_secret(move(shared_secret));
+    auto shared_secret_as_mpint = TRY(as_mpint(shared_secret));
+    m_key_exchange_data.shared_secret = shared_secret_as_mpint;
+    set_shared_secret(move(shared_secret_as_mpint));
 
     // FIXME: Abort if shared_point is not valid (at least when it's all zero, maybe there are other cases too).
 
@@ -260,24 +296,109 @@ ErrorOr<void> SSHClient::send_ecdh_reply(ByteBuffer&& client_public_key)
 
     TRY(stream.write_value(to_underlying(MessageID::KEX_ECDH_REPLY)));
     TRY(m_key_exchange_data.server_public_host_key.encode(stream));
-    TRY(encode_string(stream, m_key_exchange_data.server_ephemeral_publickey));
-
-    auto signature = TRY(Crypto::Curves::Ed25519::sign(
-        ServerConfiguration::the().ssh_ed25519_server_public_key().key,
-        ServerConfiguration::the().ssh_ed25519_server_private_key().key,
-        hash.bytes()));
-
-    TypedBlob signature_and_type {
-        .type = TypedBlob::Type::SSH_ED25519,
-        .key = move(signature),
-    };
-
-    TRY(signature_and_type.encode(stream));
+    TRY(encode_string(stream, m_key_exchange_data.server_exchange_blob));
+    TRY(add_ed25519_hash_signature(stream, hash.bytes()));
 
     TRY(write_packet(TRY(stream.read_until_eof())));
 
     dbgln_if(SSH_DEBUG, "KEX_ECDH_REPLY message sent");
 
+    return {};
+}
+
+// 2.1. PQ/T Hybrid Key Exchange Method Abstraction
+// https://datatracker.ietf.org/doc/html/rfc10042#section-2.1
+ErrorOr<void> SSHClient::handle_pqt_key_exchange(FixedMemoryStream& stream)
+{
+    auto C_INIT = TRY(decode_string(stream));
+    TRY(send_pqt_reply(move(C_INIT)));
+    return {};
+}
+
+// 2.1. PQ/T Hybrid Key Exchange Method Abstraction
+// https://datatracker.ietf.org/doc/html/rfc10042#section-2.1
+ErrorOr<void> SSHClient::send_pqt_reply(ByteBuffer&& client_public_key)
+{
+    // "Before producing S_CT2, to prevent length extension attack attempts, the server MUST check that the
+    // length of the C_INIT is the sum of the expected length of each public key in the negotiated method,
+    // C_PK1 and C_PK2."
+    if (client_public_key.size() != 1216)
+        return Error::from_string_literal("Expected 1216 bytes PQ/T public key");
+
+    // "C_PK1 and C_PK2 represent the ephemeral client public keys used for each key
+    // exchange of the PQ/T Hybrid mechanism. Typically, C_PK1 represents a traditional
+    // / classical (i.e., ECDH) key exchange public key. C_PK2 represents the 'pk'
+    // output of the corresponding post-quantum KEM's 'KeyGen' at the client."
+    auto C_PK1 = client_public_key.bytes().slice_from_end(32);
+    auto C_PK2 = client_public_key.bytes().trim(1216 - C_PK1.size());
+
+    Crypto::Curves::X25519 curve;
+    auto x25519_private_key = TRY(curve.generate_private_key());
+    auto x25519_public_key = TRY(curve.generate_public_key(x25519_private_key));
+    // "Typically, S_PK1 represents the ephemeral (EC)DH server public key."
+    auto& S_PK1 = x25519_public_key;
+
+    // "S_CT2 represents the ciphertext 'ct' output of the corresponding KEM's 'Encaps' algorithm
+    // generated by the server, which encapsulates a secret to the client's public key C_PK2."
+    auto mlkem_result = TRY(Crypto::KEM::MLKEM::encapsulate(Crypto::KEM::MLKEM::Variation::ML_KEM_768, C_PK2));
+    auto const& S_CT2 = mlkem_result.c;
+
+    // "S_REPLY is the concatenation of S_CT2 and S_PK1 (S_REPLY = S_CT2 || S_PK1)."
+    auto S_REPLY = S_CT2;
+    S_REPLY.append(S_PK1);
+
+    m_key_exchange_data.client_exchange_blob = client_public_key;
+    m_key_exchange_data.server_exchange_blob = S_REPLY;
+
+    // "C_PK1, S_PK1, C_PK2, and S_CT2 are used to establish two shared secrets, K_CL and K_PQ."
+
+    // "K_CL is the output from the classical ECDH exchange using C_PK1 and S_PK1."
+    auto K_CL = TRY(curve.compute_coordinate(x25519_private_key, C_PK1));
+
+    // "K_PQ is the post-quantum shared secret decapsulated from S_CT2."
+    auto K_PQ = mlkem_result.K;
+
+    // "The ECDH shared secret was traditionally encoded as an integer(mpint) as per [RFC4253], [RFC5656], and
+    // [RFC8731] and used in deriving the key. In this specification, the two shared secrets, K_PQ and K_CL, are
+    // fed into the hash function to derive K, but they are encoded as fixed-length byte arrays, not as integers.
+    // Byte arrays are defined in Section 5 of [RFC4251]. Specifically for K_CL, the conversion from mpint to a
+    // byte array is done by taking the mpint that the corresponding standalone key exchange method would have
+    // output and re-encoding it as a fixed-size (32 bytes for Curve25519 and secp256r1 or 48 bytes for secp384r1)
+    // byte array that is always big-endian.
+
+    // "The PQ/T Hybrid key exchange establishes K_CL and K_PQ from the ECDH and ML-KEM
+    // key exchanges, respectively. The shared secret, K, is the HASH output of the
+    // concatenation of the two shared secrets K_CL and K_PQ"
+    Crypto::Hash::SHA256 sha256;
+    sha256.update(K_PQ.span());
+    sha256.update(K_CL);
+    auto K = sha256.digest();
+    TRY(write_keylog_file(K.bytes()));
+
+    auto shared_secret_as_string = TRY(as_string(K.bytes()));
+    m_key_exchange_data.shared_secret = shared_secret_as_string;
+    set_shared_secret(move(shared_secret_as_string));
+
+    // Generate and sign exchange hash.
+    auto hash = TRY(m_key_exchange_data.compute_sha_256());
+    set_hash(hash);
+
+    // "the server sends:
+    //      byte     SSH_MSG_KEX_HYBRID_REPLY
+    //      string   K_S, server's public host key
+    //      string   S_REPLY
+    //      string   the signature on the exchange hash"
+
+    AllocatingMemoryStream stream;
+
+    TRY(stream.write_value(to_underlying(MessageID::KEX_HYBRID_REPLY)));
+    TRY(m_key_exchange_data.server_public_host_key.encode(stream));
+    TRY(encode_string(stream, S_REPLY));
+    TRY(add_ed25519_hash_signature(stream, hash.bytes()));
+
+    TRY(write_packet(TRY(stream.read_until_eof())));
+
+    dbgln_if(SSH_DEBUG, "SSH_MSG_KEX_HYBRID_REPLY message sent");
     return {};
 }
 
@@ -751,56 +872,8 @@ static ErrorOr<Vector<ByteString>> make_env(Vector<ByteString> const& client_env
     return env;
 }
 
-// 6.5.  Starting a Shell or a Command
-// https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
-ErrorOr<void> SSHClient::handle_channel_exec(NonnullRefPtr<Session> const& session, GenericMessage& message)
+ErrorOr<void> SSHClient::spawn_child_with_pty(NonnullRefPtr<Session> const& session, Span<StringView> arguments)
 {
-    auto command = TRY(decode_string(message.payload));
-
-    Vector<ByteString> args;
-    args.append("-c");
-    args.append(ByteString(command.bytes()));
-
-    // FIXME: Close pipes in every branch, probably with something nicer than 6 (Armed)ScopeGuards
-    //        (maybe introduce some new variant/api of Core::File that doesn't allocate, just returns RAII owner?).
-    auto stdin_fds = TRY(Core::System::pipe2(O_CLOEXEC));
-    auto stdout_fds = TRY(Core::System::pipe2(O_CLOEXEC));
-    auto stderr_fds = TRY(Core::System::pipe2(O_CLOEXEC));
-
-    auto shell = TRY(Core::Account::self(Core::Account::Read::PasswdOnly)).shell();
-    auto child = TRY(Core::Process::spawn({
-        .executable = shell,
-        .arguments = args,
-        .environment = TRY(make_env(session->env)),
-        .file_actions = {
-            Core::FileAction::DuplicateFile { stdin_fds[0], STDIN_FILENO },
-            Core::FileAction::DuplicateFile { stdout_fds[1], STDOUT_FILENO },
-            Core::FileAction::DuplicateFile { stderr_fds[1], STDERR_FILENO },
-        },
-    }));
-
-    TRY(Core::System::close(stdin_fds[0]));
-    TRY(Core::System::close(stdout_fds[1]));
-    TRY(Core::System::close(stderr_fds[1]));
-
-    session->system = TRY(ExecData::create(move(child), stdin_fds[1], stdout_fds[0], stderr_fds[0]));
-
-    TRY(send_channel_success_message(session));
-
-    // FIXME: Make sure to cancel these coroutines if anything goes wrong.
-    auto const& exec_data = session->system.get<ExecData>();
-    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *exec_data.stdout_, [this](auto&... args) { return send_channel_data(args...); }));
-    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *exec_data.stderr_, [this](auto&... args) { return send_channel_extended_data(args...); }));
-
-    return {};
-}
-
-// 6.5.  Starting a Shell or a Command
-// https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
-ErrorOr<void> SSHClient::handle_channel_shell(NonnullRefPtr<Session> const& session)
-{
-    if (!session->pty_info.has_value())
-        return Error::from_string_literal("Shell requested without a pty");
     auto pty_info = session->pty_info.release_value();
 
     int master {};
@@ -825,7 +898,7 @@ ErrorOr<void> SSHClient::handle_channel_shell(NonnullRefPtr<Session> const& sess
 
         Vector<StringView> args;
         args.append(shell);
-        args.append("--login"sv);
+        args.extend(arguments);
 
         auto env = TRY(make_env(session->env));
         auto term = ByteString::formatted("TERM={}", pty_info.term_environment_variable);
@@ -839,15 +912,84 @@ ErrorOr<void> SSHClient::handle_channel_shell(NonnullRefPtr<Session> const& sess
         VERIFY_NOT_REACHED();
     }
 
-    session->system = TRY(Shell::create(pid, master));
-
-    TRY(send_channel_success_message(session));
+    session->system = TRY(PtyChild::create(pid, master));
 
     // FIXME: Make sure to cancel this coroutine if anything goes wrong.
-    auto& shell = session->system.get<Shell>();
-    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *shell.stdout_, [this](auto&... args) { return send_channel_data(args...); }));
+    auto& pty_child = session->system.get<PtyChild>();
+    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *pty_child.stdout_, [this](auto&... args) { return send_channel_data(args...); }));
 
     return {};
+}
+
+ErrorOr<void> SSHClient::spawn_child_with_pipes(NonnullRefPtr<Session> const& session, Span<StringView> client_arguments)
+{
+    // FIXME: Close pipes in every branch, probably with something nicer than 6 (Armed)ScopeGuards
+    //        (maybe introduce some new variant/api of Core::File that doesn't allocate, just returns RAII owner?).
+    auto stdin_fds = TRY(Core::System::pipe2(O_CLOEXEC));
+    auto stdout_fds = TRY(Core::System::pipe2(O_CLOEXEC));
+    auto stderr_fds = TRY(Core::System::pipe2(O_CLOEXEC));
+
+    Vector<ByteString> arguments;
+    for (auto const& arg : client_arguments)
+        arguments.append(arg);
+
+    auto shell = TRY(Core::Account::self(Core::Account::Read::PasswdOnly)).shell();
+    auto child = TRY(Core::Process::spawn({
+        .executable = shell,
+        .arguments = arguments,
+        .environment = TRY(make_env(session->env)),
+        .file_actions = {
+            Core::FileAction::DuplicateFile { stdin_fds[0], STDIN_FILENO },
+            Core::FileAction::DuplicateFile { stdout_fds[1], STDOUT_FILENO },
+            Core::FileAction::DuplicateFile { stderr_fds[1], STDERR_FILENO },
+        },
+    }));
+
+    TRY(Core::System::close(stdin_fds[0]));
+    TRY(Core::System::close(stdout_fds[1]));
+    TRY(Core::System::close(stderr_fds[1]));
+
+    session->system = TRY(PipeChild::create(move(child), stdin_fds[1], stdout_fds[0], stderr_fds[0]));
+
+    // FIXME: Make sure to cancel these coroutines if anything goes wrong.
+    auto const& pipe_child = session->system.get<PipeChild>();
+    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *pipe_child.stdout_, [this](auto&... args) { return send_channel_data(args...); }));
+    Core::EventLoop::adopt_coroutine(async_stream_std_data(session, *pipe_child.stderr_, [this](auto&... args) { return send_channel_extended_data(args...); }));
+
+    return {};
+}
+
+ErrorOr<void> SSHClient::spawn_child_for_session(NonnullRefPtr<Session> const& session, Span<StringView> args)
+{
+    if (session->pty_info.has_value())
+        TRY(spawn_child_with_pty(session, args));
+    else
+        TRY(spawn_child_with_pipes(session, args));
+    TRY(send_channel_success_message(session));
+    return {};
+}
+
+// 6.5.  Starting a Shell or a Command
+// https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
+ErrorOr<void> SSHClient::handle_channel_exec(NonnullRefPtr<Session> const& session, GenericMessage& message)
+{
+    auto command = TRY(decode_string(message.payload));
+
+    Vector<StringView> args;
+    args.append("-c"sv);
+    args.append({ command.bytes() });
+
+    return spawn_child_for_session(session, args);
+}
+
+// 6.5.  Starting a Shell or a Command
+// https://datatracker.ietf.org/doc/html/rfc4254#section-6.5
+ErrorOr<void> SSHClient::handle_channel_shell(NonnullRefPtr<Session> const& session)
+{
+    Vector<StringView> args;
+    args.append("--login"sv);
+
+    return spawn_child_for_session(session, args);
 }
 
 template<typename F>
@@ -858,10 +1000,10 @@ Coroutine<void> SSHClient::async_stream_std_data(NonnullRefPtr<Session> session,
             auto output_buffer = CO_TRY(ByteBuffer::create_uninitialized(PAGE_SIZE));
             auto maybe_output = co_await file.async_read_some(output_buffer);
 
-            if (session->system.has<Shell>()) {
+            if (session->system.has<PtyChild>()) {
                 if (maybe_output.is_error() && maybe_output.error().code() == EIO) {
                     // On Linux, if file is a pty, EIO is returned when we reach EOF.
-                    session->system.get<Shell>().received_io_error = true;
+                    session->system.get<PtyChild>().received_io_error = true;
                     break;
                 }
             }
@@ -944,8 +1086,8 @@ ErrorOr<void> SSHClient::handle_channel_window_change(Session& session, GenericM
     dbgln_if(SSH_DEBUG, "PTY window change: w={}, h={}, w_px={}, h_px={}",
         width_characters, height_rows, width_pixels, height_pixels);
 
-    if (!session.system.has<Shell>())
-        return Error::from_string_literal("Requested a window change while no shell is present");
+    if (!session.system.has<PtyChild>())
+        return Error::from_string_literal("Requested a window change while no pty is present");
 
     winsize ws {
         .ws_row = static_cast<u16>(height_rows),
@@ -954,7 +1096,7 @@ ErrorOr<void> SSHClient::handle_channel_window_change(Session& session, GenericM
         .ws_ypixel = static_cast<u16>(height_pixels),
     };
 
-    auto maybe_error = Core::System::tcsetwinsize(session.system.get<Shell>().stdin_->fd(), ws);
+    auto maybe_error = Core::System::tcsetwinsize(session.system.get<PtyChild>().stdin_->fd(), ws);
 
     if (maybe_error.is_error()) {
         dbgln("Unable to set pty dimensions: {}", maybe_error.error());

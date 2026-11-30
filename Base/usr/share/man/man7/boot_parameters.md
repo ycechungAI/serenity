@@ -46,9 +46,6 @@ List of options:
 -   **`graphics_subsystem_mode`** - This parameter expects one of the following values. **`on`**- Boot into the graphical environment if possible (default). **`off`** - Boot into text mode, don't initialize any driver. **`limited`** - Boot into the pre-defined framebuffer that the bootloader
     has set up before booting the Kernel, don't initialize any driver.
 
--   **`hpet`** - This parameter expects one of the following values. **`periodic`** - The High Precision Event Timer should
-    be configured in a periodic mode. **`nonperiodic`** - The High Precision Event Timer should eb configure din non-periodic mode.
-
 -   **`init`** - This parameter expects the fully qualified path to the init program the Kernel should launch after boot.
     This defaults to [`SystemServer`(7)](help://man/7/SystemServer).
 
@@ -90,9 +87,6 @@ List of options:
     -   **`self-test`** - Boots the system in self-test, validation mode.
     -   **`text`** - Boots the system in text only mode. (You may need to also set **`graphics_subsystem_mode=off`**.)
 
--   **`time`** - This parameter expects one of the following values. **`modern`** - This configures the system to attempt
-    to use High Precision Event Timer (HPET) on boot. **`legacy`** - Configures the system to use the legacy programmable interrupt
-    time for managing system team.
 -   **`vmmouse`** - This parameter expects a binary value of **`on`** or **`off`**. If enabled and
     running on a VMWare Hypervisor, the kernel will enable absolute mouse mode.
 
