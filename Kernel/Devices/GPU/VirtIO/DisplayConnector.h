@@ -32,7 +32,7 @@ class VirtIODisplayConnector final : public DisplayConnector {
 public:
     static ErrorOr<NonnullRefPtr<VirtIODisplayConnector>> create(VirtIOGraphicsAdapter& graphics_adapter, Graphics::VirtIOGPU::ScanoutID scanout_id);
 
-    void set_edid_bytes(Badge<VirtIOGraphicsAdapter>, Array<u8, 128> const& edid_bytes);
+    ErrorOr<void> set_edid_bytes(Badge<VirtIOGraphicsAdapter>, ByteBuffer edid_bytes);
     void set_safe_mode_setting_after_initialization(Badge<VirtIOGraphicsAdapter>);
     Graphics::VirtIOGPU::ScanoutID scanout_id() const { return m_scanout_id; }
     Graphics::VirtIOGPU::Protocol::DisplayInfoResponse::Display display_information(Badge<VirtIOGraphicsAdapter>) const;
@@ -40,24 +40,11 @@ public:
     void initialize_console(Badge<VirtIOGraphicsAdapter>);
 
 private:
-    virtual bool mutable_mode_setting_capable() const override { return true; }
-    virtual bool double_framebuffering_capable() const override { return false; }
-    virtual bool partial_flush_support() const override { return true; }
     virtual ErrorOr<void> set_mode_setting(ModeSetting const&) override;
     virtual ErrorOr<void> set_safe_mode_setting() override;
-    virtual ErrorOr<void> set_y_offset(size_t y) override;
-    virtual ErrorOr<void> unblank() override;
-
-    // Note: VirtIO hardware requires a constant refresh to keep the screen in sync to the user.
-    virtual bool flush_support() const override { return true; }
-    // Note: Paravirtualized hardware doesn't require a defined refresh rate for modesetting.
-    virtual bool refresh_rate_support() const override { return false; }
 
     virtual ErrorOr<void> flush_first_surface() override;
     virtual ErrorOr<void> flush_rectangle(size_t buffer_index, FBRect const& rect) override;
-
-    virtual void enable_console() override;
-    virtual void disable_console() override;
 
     static bool is_valid_buffer_index(size_t buffer_index)
     {
@@ -77,7 +64,6 @@ private:
     Graphics::VirtIOGPU::ContextID m_kernel_context_id;
 
     NonnullLockRefPtr<VirtIOGraphicsAdapter> m_graphics_adapter;
-    LockRefPtr<Graphics::VirtIOGPU::Console> m_console;
     Graphics::VirtIOGPU::Protocol::DisplayInfoResponse::Display m_display_info {};
     Graphics::VirtIOGPU::ScanoutID m_scanout_id;
 

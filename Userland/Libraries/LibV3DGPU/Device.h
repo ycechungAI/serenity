@@ -66,14 +66,21 @@ public:
 private:
     ErrorOr<void> initialize_context(Gfx::IntSize min_size);
 
-    ErrorOr<ControlList> generate_initial_binner_control_list();
+    struct Shaders {
+        Buffer buffer;
+        u32 coordinate_shader_address;
+        u32 vertex_shader_address;
+        u32 fragment_shader_address;
+    };
+    static ErrorOr<Shaders> initialize_shaders();
+
+    ErrorOr<void> generate_initial_binner_control_list(ControlList&);
 
     struct ShaderStateRecord {
         ControlList control_list;
         ControlList uniforms_list;
         ControlList texture_list;
         Buffer vertex_data_buffer;
-        Buffer shaders_buffer;
     };
     ErrorOr<ShaderStateRecord> generate_shader_state_record(Vector<VertexData> const& vertex_array, FloatMatrix4x4 const& model_view_projection_matrix);
 
@@ -81,9 +88,9 @@ private:
         ControlList control_list;
         ControlList tile_list;
     };
-    ErrorOr<RenderControlList> generate_render_control_list(u32 target_buffer_pitch, u32 target_buffer_address);
+    ErrorOr<void> generate_render_control_list(RenderControlList&, u32 target_buffer_pitch, u32 target_buffer_address);
 
-    ErrorOr<ControlList> generate_tile_list(u32 target_buffer_pitch, u32 target_buffer_address);
+    ErrorOr<void> generate_tile_list(ControlList&, u32 target_buffer_pitch, u32 target_buffer_address);
 
     // This member should be before any Buffers (or anything containing Buffers, like ControlLists)
     // to ensure that its destructor gets called last.
@@ -92,6 +99,8 @@ private:
     Gfx::IntSize m_framebuffer_size { 0, 0 };
     Bytes m_framebuffer_data;
     Optional<Buffer> m_framebuffer;
+
+    Optional<Shaders> m_shaders;
 
     ControlList m_binner_control_list;
     RenderControlList m_render_control_list;

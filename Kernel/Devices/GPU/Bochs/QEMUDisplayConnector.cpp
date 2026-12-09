@@ -24,43 +24,22 @@ ErrorOr<NonnullRefPtr<QEMUDisplayConnector>> QEMUDisplayConnector::create(Physic
 
 ErrorOr<void> QEMUDisplayConnector::fetch_and_initialize_edid()
 {
-    Array<u8, 128> bochs_edid;
-    static_assert(sizeof(BochsDisplayMMIORegisters::edid_data) >= sizeof(EDID::Definitions::EDID));
-    memcpy(bochs_edid.data(), (u8 const*)(m_registers.base_address().offset(__builtin_offsetof(BochsDisplayMMIORegisters, edid_data)).as_ptr()), sizeof(bochs_edid));
-    set_edid_bytes(bochs_edid);
+    auto bochs_edid = TRY(ByteBuffer::copy(m_registers.base_address().offset(__builtin_offsetof(BochsDisplayMMIORegisters, edid_data)).as_ptr(), 128));
+    TRY(set_edid_bytes(move(bochs_edid)));
     return {};
 }
 
 ErrorOr<void> QEMUDisplayConnector::create_attached_framebuffer_console()
 {
     // We assume safe resolution is 1024x768x32
-    m_framebuffer_console = Graphics::ContiguousFramebufferConsole::initialize(m_framebuffer_address.value(), 1024, 768, 1024 * sizeof(u32));
-    GraphicsManagement::the().set_console(*m_framebuffer_console);
+    m_console = Graphics::ContiguousFramebufferConsole::initialize(m_framebuffer_address.value(), 1024, 768, 1024 * sizeof(u32));
+    GraphicsManagement::the().set_console(*m_console);
     return {};
-}
-
-void QEMUDisplayConnector::enable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->enable();
-}
-
-void QEMUDisplayConnector::disable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->disable();
-}
-
-ErrorOr<void> QEMUDisplayConnector::flush_first_surface()
-{
-    return Error::from_errno(ENOTSUP);
 }
 
 ErrorOr<void> QEMUDisplayConnector::set_safe_mode_setting()
 {
-    DisplayConnector::ModeSetting safe_mode_set {
+    ModeSetting safe_mode_set {
         .horizontal_stride = 1024 * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = 1024,
@@ -78,7 +57,7 @@ ErrorOr<void> QEMUDisplayConnector::set_safe_mode_setting()
 }
 
 QEMUDisplayConnector::QEMUDisplayConnector(PhysicalAddress framebuffer_address, size_t framebuffer_resource_size, Memory::TypedMapping<BochsDisplayMMIORegisters volatile> registers_mapping)
-    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable)
+    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable, Capabilities::MutableModeSettingCapable | Capabilities::DoubleFramebufferingCapable)
     , m_registers(move(registers_mapping))
 {
 }
@@ -131,7 +110,7 @@ ErrorOr<void> QEMUDisplayConnector::set_y_offset(size_t y_offset)
 ErrorOr<void> QEMUDisplayConnector::set_mode_setting(ModeSetting const& mode_setting)
 {
     SpinlockLocker locker(m_modeset_lock);
-    VERIFY(m_framebuffer_console);
+    VERIFY(m_console);
     size_t width = mode_setting.horizontal_active;
     size_t height = mode_setting.vertical_active;
 
@@ -158,9 +137,9 @@ ErrorOr<void> QEMUDisplayConnector::set_mode_setting(ModeSetting const& mode_set
         return Error::from_errno(ENOTIMPL);
     }
 
-    m_framebuffer_console->set_resolution(width, height, width * sizeof(u32));
+    m_console->set_resolution(width, height, width * sizeof(u32));
 
-    DisplayConnector::ModeSetting mode_set {
+    ModeSetting mode_set {
         .horizontal_stride = m_registers->bochs_regs.xres * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = m_registers->bochs_regs.xres,

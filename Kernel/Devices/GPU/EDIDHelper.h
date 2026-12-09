@@ -6,12 +6,12 @@
 
 #pragma once
 
+#include <AK/Array.h>
+#include <AK/ByteBuffer.h>
 #include <AK/Types.h>
 
 namespace Kernel {
 
-typedef u64 (*fptr)();
-
-fptr optional_current_time();
+ErrorOr<ByteBuffer> generate_edid_for_generic_monitor(Optional<Array<u8, 3>> possible_manufacturer_id_string);
 
 }

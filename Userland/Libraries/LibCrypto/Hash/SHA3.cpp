@@ -23,20 +23,23 @@ constexpr u32 KECCAK_L = 6;
 constexpr u32 KECCAK_W = 64;
 
 // 3.1.2 Converting Strings to State Arrays
-constexpr bool state_get(State const& state, u8 x, u8 y, u8 z)
+constexpr u64 state_get(State const& state, u8 x, u8 y)
 {
     // A[x, y, z] = S [w(5y + x) + z]
-    auto bit_index = KECCAK_W * (5 * y + x) + z;
-    Bitmap bitmap { const_cast<u8*>(state.data()), state.size() * 8 };
-    return bitmap.get(bit_index);
+    return state[5 * y + x];
 }
 
-constexpr void state_set(State& state, u8 x, u8 y, u8 z, bool value)
+// 3.1.2 Converting Strings to State Arrays
+constexpr void state_set(State& state, u8 x, u8 y, u64 value)
 {
     // A[x, y, z] = S [w(5y + x) + z]
-    auto bit_index = KECCAK_W * (5 * y + x) + z;
-    Bitmap bitmap { state.data(), state.size() * 8 };
-    bitmap.set(bit_index, value);
+    state[5 * y + x] = value;
+}
+
+constexpr u64 shift_left(u64 lane, u8 shift)
+{
+    VERIFY(0 < shift && shift < 8 * sizeof(lane));
+    return lane << shift | (lane >> (8 * sizeof(lane) - shift));
 }
 
 // 3.2.1 Specification of θ
@@ -46,35 +49,24 @@ constexpr State theta(State const& A)
     //        C[x, z] = A[x, 0, z] ⊕ A[x, 1, z] ⊕ A[x, 2, z] ⊕ A[x, 3, z] ⊕ A[x, 4, z]
     State C {};
     for (u8 x = 0; x < 5; x++) {
-        for (u8 z = 0; z < KECCAK_W; ++z) {
-            bool value = false;
-            for (u8 y = 0; y < 5; y++)
-                value ^= state_get(A, x, y, z);
-            state_set(C, x, 0, z, value);
-        }
+        for (u8 y = 0; y < 5; y++)
+            C[x] ^= state_get(A, x, y);
     }
 
     // 2. For all pairs (x, z) such that 0 ≤ x < 5 and 0 ≤ z < w let
     //        D[x, z] = C[(x - 1) mod 5, z] ⊕ C[(x+1) mod 5, (z – 1) mod w].
     State D {};
-    for (u8 x = 0; x < 5; x++) {
-        for (u8 z = 0; z < KECCAK_W; ++z) {
-            bool value = state_get(C, mod((x - 1), 5), 0, z);
-            value ^= state_get(C, mod((x + 1), 5), 0, mod((z - 1), KECCAK_W));
-            state_set(D, x, 0, z, value);
-        }
-    }
+    for (u8 x = 0; x < 5; x++)
+        D[x] = C[mod(x - 1, 5)] ^ shift_left(C[mod(x + 1, 5)], 1);
 
     State A_prime {};
     // 3. For all triples (x, y, z) such that 0 ≤ x < 5, 0 ≤ y < 5, and 0 ≤ z < w, let
     //        A′[x, y, z] = A[x, y, z] ⊕ D[x, z].
     for (u8 x = 0; x < 5; x++) {
         for (u8 y = 0; y < 5; y++) {
-            for (u8 z = 0; z < KECCAK_W; ++z) {
-                bool value = state_get(A, x, y, z);
-                value ^= state_get(D, x, 0, z);
-                state_set(A_prime, x, y, z, value);
-            }
+            auto lane = state_get(A, x, y);
+            lane ^= D[x];
+            state_set(A_prime, x, y, lane);
         }
     }
 
@@ -86,8 +78,7 @@ constexpr State rho(State const& A)
 {
     State A_prime {};
     // 1. For all z such that 0 ≤ z < w, let A′ [0, 0, z] = A[0, 0, z].
-    for (u8 z = 0; z < KECCAK_W; ++z)
-        state_set(A_prime, 0, 0, z, state_get(A, 0, 0, z));
+    A_prime[0] = A[0];
 
     // 2. Let (x, y) = (1, 0).
     u32 x = 1;
@@ -96,10 +87,8 @@ constexpr State rho(State const& A)
     // 3. For t from 0 to 23:
     for (u32 t = 0; t <= 23; ++t) {
         // a. for all z such that 0 ≤ z < w, let A′[x, y, z] = A[x, y, (z – (t + 1)(t + 2)/2) mod w];
-        for (u8 z = 0; z < KECCAK_W; ++z) {
-            bool value = state_get(A, x, y, mod(z - (t + 1) * (t + 2) / 2, KECCAK_W));
-            state_set(A_prime, x, y, z, value);
-        }
+        auto value = state_get(A, x, y);
+        state_set(A_prime, x, y, shift_left(value, mod((t + 1) * (t + 2) / 2, KECCAK_W)));
 
         // b. let (x, y) = (y, (2x + 3y) mod 5)
         auto old_x = x;
@@ -119,10 +108,8 @@ constexpr State pi(State const& A)
     //        A′[x, y, z]= A[(x + 3y) mod 5, x, z].
     for (u8 x = 0; x < 5; x++) {
         for (u8 y = 0; y < 5; y++) {
-            for (u8 z = 0; z < KECCAK_W; ++z) {
-                bool value = state_get(A, mod(x + 3 * y, 5), x, z);
-                state_set(A_prime, x, y, z, value);
-            }
+            auto value = state_get(A, mod(x + 3 * y, 5), x);
+            state_set(A_prime, x, y, value);
         }
     }
 
@@ -138,11 +125,9 @@ constexpr State chi(State const& A)
     //     A′ [x, y, z] = A[x, y, z] ⊕ ((A[(x+1) mod 5, y, z] ⊕ 1) ⋅ A[(x+2) mod 5, y, z]).
     for (u8 x = 0; x < 5; x++) {
         for (u8 y = 0; y < 5; y++) {
-            for (u8 z = 0; z < KECCAK_W; ++z) {
-                bool value = state_get(A, x, y, z);
-                value ^= (state_get(A, mod(x + 1, 5), y, z) ^ 1) & state_get(A, mod(x + 2, 5), y, z);
-                state_set(A_prime, x, y, z, value);
-            }
+            auto value = state_get(A, x, y);
+            value ^= (state_get(A, mod(x + 1, 5), y) ^ static_cast<u64>(-1)) & state_get(A, mod(x + 2, 5), y);
+            state_set(A_prime, x, y, value);
         }
     }
 
@@ -151,21 +136,23 @@ constexpr State chi(State const& A)
 }
 
 // 3.2.5 Specification of ι
-constexpr bool rc(u32 t)
+consteval bool rc(u32 t)
 {
     // 1. If t mod 255 = 0, return 1.
     if (t % 255 == 0)
         return 1;
 
     // 2. Let R = 10000000.
-    Vector<bool, 9> R {};
-    R.resize(9);
+    Array<bool, 9> R {};
     R[0] = 1;
 
     // 3. For i from 1 to t mod 255, let:
     for (u32 i = 1; i <= t % 255; ++i) {
         // a. R = 0 || R;
-        R.prepend(0);
+        for (i8 j = 7; j >= 0; --j)
+            R[j + 1] = R[j];
+        R[0] = 0;
+
         // b. R[0] = R[0] ⊕ R[8];
         R[0] ^= R[8];
         // c. R[4] = R[4] ⊕ R[8];
@@ -175,12 +162,27 @@ constexpr bool rc(u32 t)
         // e. R[6] = R[6] ⊕ R[8];
         R[6] ^= R[8];
         // f. R =Trunc8[R].
-        R.resize(8);
+        R[8] = 0;
     }
 
     // 4. Return R[0].
     return R[0];
 }
+
+consteval Array<u64, KECCAK_Nr> initialize_rc_lut()
+{
+    Array<u64, KECCAK_Nr> lut {};
+
+    for (u32 ir = 0; ir < KECCAK_Nr; ++ir) {
+        // 3. For j from 0 to l, let RC[2^j – 1] = rc(j + 7ir).
+        for (u8 j = 0; j <= KECCAK_L; ++j)
+            lut[ir] |= static_cast<u64>(rc(j + 7 * ir)) << ((1u << j) - 1);
+    }
+
+    return lut;
+}
+
+const constinit Array<u64, KECCAK_Nr> rc_lut = initialize_rc_lut();
 
 // 3.2.5 Specification of ι
 constexpr State iota(State const& A, u32 ir)
@@ -189,15 +191,13 @@ constexpr State iota(State const& A, u32 ir)
     auto A_prime = A;
 
     // 2. Let RC = 0w.
-    Array<bool, KECCAK_W> RC {};
+    u64 RC {};
 
     // 3. For j from 0 to l, let RC[2^j – 1] = rc(j + 7ir).
-    for (u8 j = 0; j <= KECCAK_L; ++j)
-        RC[(1 << j) - 1] = rc(j + 7 * ir);
+    RC = rc_lut[ir];
 
     // 4. For all z such that 0 ≤ z < w, let A′ [0, 0, z] = A′ [0, 0, z] ⊕ RC[z].
-    for (u8 z = 0; z < KECCAK_W; ++z)
-        state_set(A_prime, 0, 0, z, state_get(A_prime, 0, 0, z) ^ RC[z]);
+    A_prime[0] ^= RC;
 
     // 5. Return A′.
     return A_prime;
@@ -235,7 +235,7 @@ constexpr void update_state(Variation variation, State& state, ReadonlyBytes byt
     // 6. [...], let S = f (S ⊕ (Pi || 0c)).
     // NOTE: XORing with the zero is a noop, our XOR returns out early when the second
     //       argument is smaller than the first.
-    XOR(state, bytes);
+    XOR(Bytes { reinterpret_cast<u8*>(state.data()), sizeof(state) }, bytes);
     state = keccak_p(state);
 }
 
@@ -300,8 +300,10 @@ SHA3Impl<V>::HashBuffer SHA3Impl<V>::peek_impl(u32 d) const
     u32 bytes_squeezed = 0;
     while (true) {
         // 8. Let Z = Z || Trunc r (S).
-        for (u32 i = 0; i < rate_from_variation(V) && bytes_squeezed < d; ++i, ++bytes_squeezed)
-            Z[bytes_squeezed] = S[i];
+        auto to_fill = Z.bytes().slice(bytes_squeezed);
+        auto copy_size = min(to_fill.size(), rate_from_variation(V));
+        to_fill.overwrite(0, S.data(), copy_size);
+        bytes_squeezed += copy_size;
         // 9. If d ≤ |Z|, then return Trunc d (Z); else continue.
         if (d <= bytes_squeezed)
             return Z;

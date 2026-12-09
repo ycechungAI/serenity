@@ -82,18 +82,10 @@ set(KERNEL_SOURCES
     Devices/GPU/Console/GenericFramebufferConsole.cpp
     Devices/GPU/Console/ContiguousFramebufferConsole.cpp
     Devices/GPU/DisplayConnector.cpp
+    Devices/GPU/EDIDHelper.cpp
     Devices/GPU/Generic/DisplayConnector.cpp
     Devices/GPU/Generic/SimpleFramebuffer.cpp
     Devices/GPU/Management.cpp
-    Devices/GPU/Intel/Auxiliary/GMBusConnector.cpp
-    Devices/GPU/Intel/Plane/DisplayPlane.cpp
-    Devices/GPU/Intel/Plane/G33DisplayPlane.cpp
-    Devices/GPU/Intel/Transcoder/AnalogDisplayTranscoder.cpp
-    Devices/GPU/Intel/Transcoder/DisplayTranscoder.cpp
-    Devices/GPU/Intel/Transcoder/PLL.cpp
-    Devices/GPU/Intel/DisplayConnectorGroup.cpp
-    Devices/GPU/Intel/NativeDisplayConnector.cpp
-    Devices/GPU/Intel/NativeGraphicsAdapter.cpp
     Devices/GPU/VMWare/Console.cpp
     Devices/GPU/VMWare/GraphicsAdapter.cpp
     Devices/GPU/VMWare/DisplayConnector.cpp
@@ -427,8 +419,6 @@ if ("${SERENITY_ARCH}" STREQUAL "x86_64")
         Arch/x86_64/Hypervisor/BochsDisplayConnector.cpp
         Arch/x86_64/Hypervisor/VMWareBackdoor.cpp
 
-        Arch/x86_64/CurrentTime.cpp
-
         Arch/x86_64/I8042Reboot.cpp
         Arch/x86_64/Interrupts/APIC.cpp
         Arch/x86_64/Interrupts/IOAPIC.cpp
@@ -515,7 +505,6 @@ elseif("${SERENITY_ARCH}" STREQUAL "aarch64")
         Arch/aarch64/archctl.cpp
         Arch/aarch64/boot.S
         Arch/aarch64/CPUID.cpp
-        Arch/aarch64/CurrentTime.cpp
         Arch/aarch64/DebugOutput.cpp
         Arch/aarch64/Delay.cpp
         Arch/aarch64/FPUState.S
@@ -585,7 +574,6 @@ elseif("${SERENITY_ARCH}" STREQUAL "riscv64")
         Arch/riscv64/archctl.cpp
         Arch/riscv64/boot.S
         Arch/riscv64/CPUID.cpp
-        Arch/riscv64/CurrentTime.cpp
         Arch/riscv64/DebugOutput.cpp
         Arch/riscv64/Delay.cpp
         Arch/riscv64/Entropy.cpp
@@ -627,6 +615,8 @@ set(AK_SOURCES
     ../AK/GenericLexer.cpp
     ../AK/Hex.cpp
     ../AK/InternetChecksum.cpp
+    ../AK/MemCpy.cpp
+    ../AK/MemSet.cpp
     ../AK/MemoryStream.cpp
     ../AK/SipHash.cpp
     ../AK/Stream.cpp
@@ -741,7 +731,7 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set(TARGET_STRING "")
 
     # Prevent naively implemented string functions (like strlen) from being "optimized" into a call to themselves.
-    set_source_files_properties(Library/MiniStdLib.cpp
+    set_source_files_properties(Library/MiniStdLib.cpp ../AK/MemCpy.cpp ../AK/MemSet.cpp
         PROPERTIES COMPILE_FLAGS "-fno-tree-loop-distribution -fno-tree-loop-distribute-patterns")
 
     # Prevent volatile bitfield accesses from being optimized into smaller load/stores
@@ -937,7 +927,6 @@ elseif ("${SERENITY_ARCH}" STREQUAL "x86_64")
     set(KERNEL_ELF_OBJCOPY_TARGET "elf64-x86-64")
 endif()
 
-# The Kernel is linked to the Pre-kernel binary.
 add_custom_command(
     TARGET Kernel POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM} sh ${CMAKE_CURRENT_SOURCE_DIR}/mkmap.sh
@@ -945,9 +934,7 @@ add_custom_command(
     COMMAND ${CMAKE_OBJCOPY} --only-keep-debug Kernel Kernel.debug
     COMMAND ${CMAKE_OBJCOPY} --strip-debug Kernel
     COMMAND ${CMAKE_OBJCOPY} --add-gnu-debuglink=Kernel.debug Kernel
-    COMMAND ${CMAKE_OBJCOPY} --set-section-flags .heap=load Kernel Kernel_shared_object
-    COMMAND ${CMAKE_OBJCOPY} -I binary -O ${KERNEL_ELF_OBJCOPY_TARGET} --rename-section .data=.Kernel_image --set-section-alignment .Kernel_image=4096 Kernel_shared_object Kernel.o
-    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/Kernel_shared_object ${CMAKE_CURRENT_BINARY_DIR}/Kernel.o ${CMAKE_CURRENT_BINARY_DIR}/kernel.map
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/kernel.map
 )
 
 # Architectures (x86_64, aarch64, riscv64) share the same location in their respective architecture build folder.

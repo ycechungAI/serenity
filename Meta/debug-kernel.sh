@@ -18,7 +18,7 @@ if [ -z "$SERENITY_KERNEL_DEBUGGER" ]; then
         SERENITY_KERNEL_DEBUGGER="$SERENITY_ARCH-serenity-gdb"
     elif command -v "$SERENITY_ARCH-elf-gdb" >/dev/null; then
         SERENITY_KERNEL_DEBUGGER="$SERENITY_ARCH-elf-gdb"
-    elif command -v gdb >/dev/null && gdb -ex 'set architecture' -ex 'quit' 2>&1 | grep "${SERENITY_ARCH//_/-}"; then
+    elif command -v gdb >/dev/null && gdb -ex 'set architecture' -ex 'quit' 2>&1 | grep -q "${SERENITY_ARCH//_/-}"; then
         SERENITY_KERNEL_DEBUGGER="gdb"
     else
         echo "Error: No suitable GDB installation found." >&2
@@ -40,19 +40,16 @@ fi
 #
 if [ "$SERENITY_ARCH" = "x86_64" ]; then
     gdb_arch=i386:x86-64
-    prekernel_image=kernel_x86-64
-    kernel_image=Kernel_shared_object
+    prekernel_args=('-ex' "file $SCRIPT_DIR/../Build/x86_64$toolchain_suffix/Kernel/Prekernel/Prekernel")
     kernel_base=0x2000200000
 elif [ "$SERENITY_ARCH" = "aarch64" ]; then
-    gdb_arch=aarch64:armv8-r
-    prekernel_image=Prekernel
-    kernel_image=Kernel
-    kernel_base=0x0
+    gdb_arch=aarch64
+    prekernel_args=()
+    kernel_base=0x2000000000
 elif [ "$SERENITY_ARCH" = "riscv64" ]; then
     gdb_arch=riscv:rv64
-    prekernel_image=Prekernel
-    kernel_image=Kernel
-    kernel_base=0x0
+    prekernel_args=()
+    kernel_base=0x2000000000
 fi
 
 # FIXME: This doesn't work when running QEMU inside the WSL2 VM
@@ -64,10 +61,10 @@ fi
 
 
 exec $SERENITY_KERNEL_DEBUGGER \
-    -ex "file $SCRIPT_DIR/../Build/${SERENITY_ARCH:-x86_64}$toolchain_suffix/Kernel/Prekernel/$prekernel_image" \
+    "${prekernel_args[@]}" \
     -ex "set confirm off" \
     -ex "directory $SCRIPT_DIR/../Build/${SERENITY_ARCH:-x86_64}$toolchain_suffix/" \
-    -ex "add-symbol-file $SCRIPT_DIR/../Build/${SERENITY_ARCH:-x86_64}$toolchain_suffix/Kernel/$kernel_image -o $kernel_base" \
+    -ex "add-symbol-file $SCRIPT_DIR/../Build/${SERENITY_ARCH:-x86_64}$toolchain_suffix/Kernel/Kernel -o $kernel_base" \
     -ex "set confirm on" \
     -ex "set arch $gdb_arch" \
     -ex "set print frame-arguments none" \

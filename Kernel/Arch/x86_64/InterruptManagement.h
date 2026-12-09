@@ -45,7 +45,6 @@ public:
     static void initialize();
     static bool initialized();
     static InterruptNumber acquire_mapped_interrupt_number(InterruptNumber original_irq);
-    static InterruptNumber acquire_irq_number(InterruptNumber mapped_interrupt_vector);
 
     void switch_to_pic_mode();
     void switch_to_ioapic_mode();
@@ -65,11 +64,9 @@ protected:
 
 private:
     InterruptManagement();
-    ErrorOr<Optional<PhysicalAddress>> find_madt_physical_address();
-    void locate_apic_data();
+    void locate_apic_data(PhysicalAddress madt_physical_address);
     Vector<NonnullLockRefPtr<IRQController>> m_interrupt_controllers;
     Vector<ISAInterruptOverrideMetadata> m_isa_interrupt_overrides;
-    Optional<PhysicalAddress> m_madt_physical_address;
 };
 
 }

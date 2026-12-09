@@ -23,6 +23,13 @@
 #include <LibACPI/Definitions.h>
 #include <LibACPI/Table.h>
 
+#if ARCH(X86_64)
+#    include <Kernel/Arch/x86_64/RTC.h>
+#    include <Kernel/Arch/x86_64/Time/HPET.h>
+#elif ARCH(AARCH64)
+#    include <Kernel/Arch/aarch64/Time/ARMv8Timer.h>
+#endif
+
 namespace Kernel::ACPI {
 
 static Parser* s_acpi_parser;
@@ -64,6 +71,7 @@ void Parser::enumerate_static_tables(Function<void(StringView, PhysicalAddress, 
 UNMAP_AFTER_INIT ErrorOr<void> Parser::full_initialize()
 {
     TRY(process_fadt_data());
+    TRY(process_timer_data());
     TRY(process_dsdt());
 
     return {};
@@ -143,6 +151,32 @@ UNMAP_AFTER_INIT ErrorOr<void> Parser::process_fadt_data()
     m_arm_architecture_boot_flags = sdt->arm_boot_arch;
 
     m_interrupt_handler = TRY(InterruptHandler::create(*this, sdt->sci_int));
+
+    return {};
+}
+
+UNMAP_AFTER_INIT ErrorOr<void> Parser::process_timer_data()
+{
+#if ARCH(X86_64)
+    if (!m_x86_specific_flags.cmos_rtc_not_present)
+        TRY(RTC::initialize());
+    else
+        dmesgln("ACPI: RTC CMOS Not present");
+
+    if (auto hpet_table_paddr = find_table("HPET"sv); hpet_table_paddr.has_value())
+        TRY(HPET::initialize(hpet_table_paddr.value()));
+#elif ARCH(AARCH64)
+    if (auto gtdt_table_paddr = find_table("GTDT"sv); gtdt_table_paddr.has_value()) {
+        auto gtdt = TRY(Memory::map_typed<::ACPI::Structures::GTDT>(gtdt_table_paddr.value()));
+
+        auto virtual_el1_gsi = gtdt->virtual_el1_timer_gsi;
+        auto timer_frequency = Aarch64::CNTFRQ_EL0::read().ClockFrequency;
+
+        auto timer = TRY(ARMv8Timer::initialize(virtual_el1_gsi, timer_frequency));
+        TRY(TimeManagement::the().register_hardware_timer(timer));
+        TRY(TimeManagement::the().register_time_source(move(timer)));
+    }
+#endif
 
     return {};
 }

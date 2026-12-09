@@ -5,6 +5,7 @@
  */
 
 #include <Kernel/Devices/Device.h>
+#include <Kernel/Devices/GPU/EDIDHelper.h>
 #include <Kernel/Devices/GPU/Management.h>
 #include <Kernel/Devices/GPU/VMWare/Console.h>
 #include <Kernel/Devices/GPU/VMWare/DisplayConnector.h>
@@ -15,19 +16,19 @@ ErrorOr<NonnullRefPtr<VMWareDisplayConnector>> VMWareDisplayConnector::create(VM
 {
     auto connector = TRY(Device::try_create_device<VMWareDisplayConnector>(parent_adapter, framebuffer_address, framebuffer_resource_size));
     TRY(connector->create_attached_framebuffer_console());
-    TRY(connector->initialize_edid_for_generic_monitor(Array<u8, 3> { 'V', 'M', 'W' }));
+    TRY(connector->set_edid_bytes(TRY(generate_edid_for_generic_monitor(Array<u8, 3> { 'V', 'M', 'W' }))));
     return connector;
 }
 
 ErrorOr<void> VMWareDisplayConnector::create_attached_framebuffer_console()
 {
-    m_framebuffer_console = VMWareFramebufferConsole::initialize(*this);
-    GraphicsManagement::the().set_console(*m_framebuffer_console);
+    m_console = VMWareFramebufferConsole::initialize(*this);
+    GraphicsManagement::the().set_console(*m_console);
     return {};
 }
 
 VMWareDisplayConnector::VMWareDisplayConnector(VMWareGraphicsAdapter const& parent_adapter, PhysicalAddress framebuffer_address, size_t framebuffer_resource_size)
-    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable)
+    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable, Capabilities::MutableModeSettingCapable | Capabilities::FlushSupport | Capabilities::PartialFlushSupport)
     , m_parent_adapter(parent_adapter)
 {
 }
@@ -35,7 +36,7 @@ VMWareDisplayConnector::VMWareDisplayConnector(VMWareGraphicsAdapter const& pare
 ErrorOr<void> VMWareDisplayConnector::set_safe_mode_setting()
 {
     // We assume safe resolution is 1024x768x32
-    DisplayConnector::ModeSetting safe_mode_setting {
+    ModeSetting safe_mode_setting {
         .horizontal_stride = 1024 * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = 1024,
@@ -52,25 +53,6 @@ ErrorOr<void> VMWareDisplayConnector::set_safe_mode_setting()
     return set_mode_setting(safe_mode_setting);
 }
 
-ErrorOr<void> VMWareDisplayConnector::unblank()
-{
-    return Error::from_errno(ENOTIMPL);
-}
-
-void VMWareDisplayConnector::enable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->enable();
-}
-
-void VMWareDisplayConnector::disable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->disable();
-}
-
 ErrorOr<void> VMWareDisplayConnector::flush_first_surface()
 {
     // FIXME: Cache these values but keep them in sync with the parent adapter.
@@ -78,11 +60,6 @@ ErrorOr<void> VMWareDisplayConnector::flush_first_surface()
     auto height = m_parent_adapter->primary_screen_height({});
     m_parent_adapter->primary_screen_flush({}, width, height);
     return {};
-}
-
-ErrorOr<void> VMWareDisplayConnector::set_y_offset(size_t)
-{
-    return Error::from_errno(ENOTSUP);
 }
 
 ErrorOr<void> VMWareDisplayConnector::flush_rectangle(size_t, FBRect const&)
@@ -100,7 +77,7 @@ ErrorOr<void> VMWareDisplayConnector::flush_rectangle(size_t, FBRect const&)
 ErrorOr<void> VMWareDisplayConnector::set_mode_setting(ModeSetting const& mode_setting)
 {
     SpinlockLocker locker(m_modeset_lock);
-    VERIFY(m_framebuffer_console);
+    VERIFY(m_console);
     size_t width = mode_setting.horizontal_active;
     size_t height = mode_setting.vertical_active;
 
@@ -109,10 +86,10 @@ ErrorOr<void> VMWareDisplayConnector::set_mode_setting(ModeSetting const& mode_s
 
     TRY(m_parent_adapter->modeset_primary_screen_resolution({}, width, height));
 
-    m_framebuffer_console->set_resolution(width, height, width * sizeof(u32));
+    m_console->set_resolution(width, height, width * sizeof(u32));
 
     auto pitch = m_parent_adapter->primary_screen_pitch({});
-    DisplayConnector::ModeSetting current_mode_setting {
+    ModeSetting current_mode_setting {
         .horizontal_stride = pitch,
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = width,

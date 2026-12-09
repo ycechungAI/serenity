@@ -23,7 +23,7 @@ ErrorOr<NonnullRefPtr<VirtIODisplayConnector>> VirtIODisplayConnector::create(Vi
 static_assert((MAX_VIRTIOGPU_RESOLUTION_WIDTH * MAX_VIRTIOGPU_RESOLUTION_HEIGHT * sizeof(u32) * 2) % PAGE_SIZE == 0);
 
 VirtIODisplayConnector::VirtIODisplayConnector(VirtIOGraphicsAdapter& graphics_adapter, Graphics::VirtIOGPU::ScanoutID scanout_id)
-    : DisplayConnector((MAX_VIRTIOGPU_RESOLUTION_WIDTH * MAX_VIRTIOGPU_RESOLUTION_HEIGHT * sizeof(u32) * 2), Memory::MemoryType::NonCacheable)
+    : DisplayConnector((MAX_VIRTIOGPU_RESOLUTION_WIDTH * MAX_VIRTIOGPU_RESOLUTION_HEIGHT * sizeof(u32) * 2), Memory::MemoryType::NonCacheable, Capabilities::MutableModeSettingCapable | Capabilities::FlushSupport | Capabilities::PartialFlushSupport)
     , m_graphics_adapter(graphics_adapter)
     , m_scanout_id(scanout_id)
 {
@@ -58,7 +58,7 @@ ErrorOr<void> VirtIODisplayConnector::set_mode_setting(ModeSetting const& mode_s
 
     if (m_console)
         m_console->set_resolution(info.rect.width, info.rect.height, info.rect.width * sizeof(u32));
-    DisplayConnector::ModeSetting mode_set {
+    ModeSetting mode_set {
         .horizontal_stride = info.rect.width * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = info.rect.width,
@@ -79,7 +79,7 @@ ErrorOr<void> VirtIODisplayConnector::set_mode_setting(ModeSetting const& mode_s
 }
 ErrorOr<void> VirtIODisplayConnector::set_safe_mode_setting()
 {
-    DisplayConnector::ModeSetting safe_mode_setting {
+    ModeSetting safe_mode_setting {
         .horizontal_stride = 1024 * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = 1024,
@@ -94,19 +94,6 @@ ErrorOr<void> VirtIODisplayConnector::set_safe_mode_setting()
         .vertical_offset = 0,
     };
     return set_mode_setting(safe_mode_setting);
-}
-
-ErrorOr<void> VirtIODisplayConnector::set_y_offset(size_t)
-{
-    // NOTE (FIXME?): We don't do double buffering because when using double buffering,
-    // perfomance visually looks terrible (everything look sluggish) compared to not using it,
-    // so until we figure out why (and we might not figure this and double buffering is simply not needed)
-    // this happens, we simply don't support it.
-    return Error::from_errno(ENOTSUP);
-}
-ErrorOr<void> VirtIODisplayConnector::unblank()
-{
-    return Error::from_errno(ENOTIMPL);
 }
 
 ErrorOr<void> VirtIODisplayConnector::flush_rectangle(size_t buffer_index, FBRect const& rect)
@@ -145,23 +132,10 @@ ErrorOr<void> VirtIODisplayConnector::flush_first_surface()
     return {};
 }
 
-void VirtIODisplayConnector::enable_console()
+ErrorOr<void> VirtIODisplayConnector::set_edid_bytes(Badge<VirtIOGraphicsAdapter>, ByteBuffer edid_bytes)
 {
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_console);
-    m_console->enable();
-}
-
-void VirtIODisplayConnector::disable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_console);
-    m_console->disable();
-}
-
-void VirtIODisplayConnector::set_edid_bytes(Badge<VirtIOGraphicsAdapter>, Array<u8, 128> const& edid_bytes)
-{
-    DisplayConnector::set_edid_bytes(edid_bytes);
+    TRY(DisplayConnector::set_edid_bytes(move(edid_bytes)));
+    return {};
 }
 
 Graphics::VirtIOGPU::Protocol::DisplayInfoResponse::Display VirtIODisplayConnector::display_information(Badge<VirtIOGraphicsAdapter>) const

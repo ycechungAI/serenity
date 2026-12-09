@@ -12,6 +12,7 @@
 #include <Kernel/Devices/Device.h>
 #include <Kernel/Devices/GPU/Bochs/Definitions.h>
 #include <Kernel/Devices/GPU/Console/ContiguousFramebufferConsole.h>
+#include <Kernel/Devices/GPU/EDIDHelper.h>
 #include <Kernel/Devices/GPU/Management.h>
 
 namespace Kernel {
@@ -32,23 +33,27 @@ ErrorOr<NonnullRefPtr<BochsDisplayConnector>> BochsDisplayConnector::create(Phys
 {
     auto connector = TRY(Device::try_create_device<BochsDisplayConnector>(framebuffer_address, framebuffer_resource_size));
     TRY(connector->create_attached_framebuffer_console());
+
+    ByteBuffer edid;
     if (virtual_box_hardware)
-        TRY(connector->initialize_edid_for_generic_monitor(Array<u8, 3> { 'V', 'B', 'X' }));
+        edid = TRY(generate_edid_for_generic_monitor(Array<u8, 3> { 'V', 'B', 'X' }));
     else
-        TRY(connector->initialize_edid_for_generic_monitor({}));
+        edid = TRY(generate_edid_for_generic_monitor({}));
+    TRY(connector->set_edid_bytes(move(edid)));
+
     return connector;
 }
 
 BochsDisplayConnector::BochsDisplayConnector(PhysicalAddress framebuffer_address, size_t framebuffer_resource_size)
-    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable)
+    : DisplayConnector(framebuffer_address, framebuffer_resource_size, Memory::MemoryType::NonCacheable, Capabilities::MutableModeSettingCapable)
 {
 }
 
 ErrorOr<void> BochsDisplayConnector::create_attached_framebuffer_console()
 {
     // We assume safe resolution is 1024x768x32
-    m_framebuffer_console = Graphics::ContiguousFramebufferConsole::initialize(m_framebuffer_address.value(), 1024, 768, 1024 * sizeof(u32));
-    GraphicsManagement::the().set_console(*m_framebuffer_console);
+    m_console = Graphics::ContiguousFramebufferConsole::initialize(m_framebuffer_address.value(), 1024, 768, 1024 * sizeof(u32));
+    GraphicsManagement::the().set_console(*m_console);
     return {};
 }
 
@@ -57,28 +62,9 @@ BochsDisplayConnector::IndexID BochsDisplayConnector::index_id() const
     return get_register_with_io(0);
 }
 
-void BochsDisplayConnector::enable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->enable();
-}
-
-void BochsDisplayConnector::disable_console()
-{
-    VERIFY(m_control_lock.is_locked());
-    VERIFY(m_framebuffer_console);
-    m_framebuffer_console->disable();
-}
-
-ErrorOr<void> BochsDisplayConnector::flush_first_surface()
-{
-    return Error::from_errno(ENOTSUP);
-}
-
 ErrorOr<void> BochsDisplayConnector::set_safe_mode_setting()
 {
-    DisplayConnector::ModeSetting safe_mode_set {
+    ModeSetting safe_mode_set {
         .horizontal_stride = 1024 * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = 1024,
@@ -116,7 +102,7 @@ ErrorOr<void> BochsDisplayConnector::set_mode_setting(ModeSetting const& mode_se
     }
     auto current_horizontal_active = get_register_with_io(to_underlying(BochsDISPIRegisters::XRES));
     auto current_vertical_active = get_register_with_io(to_underlying(BochsDISPIRegisters::YRES));
-    DisplayConnector::ModeSetting mode_set {
+    ModeSetting mode_set {
         .horizontal_stride = current_horizontal_active * sizeof(u32),
         .pixel_clock_in_khz = 0, // Note: There's no pixel clock in paravirtualized hardware
         .horizontal_active = current_horizontal_active,
@@ -132,19 +118,6 @@ ErrorOr<void> BochsDisplayConnector::set_mode_setting(ModeSetting const& mode_se
     };
     m_current_mode_setting = mode_set;
     return {};
-}
-
-ErrorOr<void> BochsDisplayConnector::set_y_offset(size_t)
-{
-    // Note: Although when using this device on QEMU we can actually set the horizontal and vertical offsets
-    // with IO ports, this class is meant to be used for plain old Bochs graphics which might not support
-    // this feature at all.
-    return Error::from_errno(ENOTIMPL);
-}
-
-ErrorOr<void> BochsDisplayConnector::unblank()
-{
-    return Error::from_errno(ENOTIMPL);
 }
 
 }

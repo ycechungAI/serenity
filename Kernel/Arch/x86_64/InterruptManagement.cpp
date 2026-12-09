@@ -77,22 +77,10 @@ InterruptNumber InterruptManagement::acquire_mapped_interrupt_number(InterruptNu
     return InterruptManagement::the().get_mapped_interrupt_vector(original_irq);
 }
 
-InterruptNumber InterruptManagement::acquire_irq_number(InterruptNumber mapped_interrupt_vector)
-{
-    VERIFY(InterruptManagement::initialized());
-    return InterruptManagement::the().get_irq_vector(mapped_interrupt_vector);
-}
-
 InterruptNumber InterruptManagement::get_mapped_interrupt_vector(InterruptNumber original_irq)
 {
     // FIXME: For SMP configuration (with IOAPICs) use a better routing scheme to make redirections more efficient.
     return original_irq;
-}
-
-InterruptNumber InterruptManagement::get_irq_vector(InterruptNumber mapped_interrupt_vector)
-{
-    // FIXME: For SMP configuration (with IOAPICs) use a better routing scheme to make redirections more efficient.
-    return mapped_interrupt_vector;
 }
 
 NonnullLockRefPtr<IRQController> InterruptManagement::get_responsible_irq_controller(InterruptNumber interrupt_vector)
@@ -113,12 +101,6 @@ NonnullLockRefPtr<IRQController> InterruptManagement::get_responsible_irq_contro
     }
 
     VERIFY_NOT_REACHED();
-}
-
-UNMAP_AFTER_INIT ErrorOr<Optional<PhysicalAddress>> InterruptManagement::find_madt_physical_address()
-{
-    dbgln("Early access to ACPI tables for interrupt setup");
-    return ACPI::Parser::the()->find_table("APIC"sv);
 }
 
 UNMAP_AFTER_INIT InterruptManagement::InterruptManagement()
@@ -144,16 +126,15 @@ UNMAP_AFTER_INIT void InterruptManagement::switch_to_ioapic_mode()
     dmesgln("Interrupts: Switch to IOAPIC mode");
     InterruptDisabler disabler;
 
-    m_madt_physical_address = MUST(find_madt_physical_address());
-
-    if (!m_madt_physical_address.has_value()) {
+    auto madt_physical_address = ACPI::Parser::the()->find_table("APIC"sv);
+    if (!madt_physical_address.has_value()) {
         dbgln("Interrupts: ACPI MADT is not available, reverting to PIC mode");
         switch_to_pic_mode();
         return;
     }
 
-    dbgln("Interrupts: MADT @ P {}", m_madt_physical_address.value().as_ptr());
-    locate_apic_data();
+    dbgln("Interrupts: MADT @ {}", madt_physical_address.value());
+    locate_apic_data(*madt_physical_address);
     if (m_interrupt_controllers.size() == 1) {
         if (get_interrupt_controller(0).type() == IRQControllerType::i8259) {
             dmesgln("Interrupts: NO IOAPIC detected, Reverting to PIC mode.");
@@ -179,10 +160,9 @@ UNMAP_AFTER_INIT void InterruptManagement::switch_to_ioapic_mode()
     APIC::the().init_bsp();
 }
 
-UNMAP_AFTER_INIT void InterruptManagement::locate_apic_data()
+UNMAP_AFTER_INIT void InterruptManagement::locate_apic_data(PhysicalAddress madt_physical_address)
 {
-    VERIFY(m_madt_physical_address.has_value());
-    auto madt = Memory::map_typed<::ACPI::Structures::MADT>(m_madt_physical_address.value()).release_value_but_fixme_should_propagate_errors();
+    auto madt = Memory::map_typed<::ACPI::Structures::MADT>(madt_physical_address).release_value_but_fixme_should_propagate_errors();
 
     if (madt->flags & PCAT_COMPAT_FLAG)
         m_interrupt_controllers.try_append(adopt_lock_ref(*new PIC())).release_value_but_fixme_should_propagate_errors();
@@ -198,10 +178,8 @@ UNMAP_AFTER_INIT void InterruptManagement::locate_apic_data()
         }
         if (madt_entry->type == ::ACPI::Structures::MADTEntryType::InterruptSourceOverride) {
             auto* interrupt_override_entry = (::ACPI::Structures::MADTEntries::InterruptSourceOverride const*)madt_entry;
-            u32 global_system_interrupt = 0;
-            ByteReader::load<u32>(reinterpret_cast<u8 const*>(&interrupt_override_entry->global_system_interrupt), global_system_interrupt);
-            u16 flags = 0;
-            ByteReader::load<u16>(reinterpret_cast<u8 const*>(&interrupt_override_entry->flags), flags);
+            u32 global_system_interrupt = interrupt_override_entry->global_system_interrupt;
+            u16 flags = interrupt_override_entry->flags;
             MUST(m_isa_interrupt_overrides.try_empend(
                 interrupt_override_entry->bus,
                 interrupt_override_entry->source,
